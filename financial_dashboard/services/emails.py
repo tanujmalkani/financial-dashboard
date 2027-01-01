@@ -30,7 +30,7 @@ from financial_dashboard.integrations.email.parsing import (
     _extract_message_metadata,
     _parse_email_date,
 )
-from bank_email_parser import parse_email
+from financial_dashboard.services.alert_parser import parse_email
 from bank_email_parser.exceptions import ParseError, UnsupportedEmailTypeError
 from bank_email_parser.models import ParsedEmail
 from financial_dashboard.services.cc_disambiguation import (
