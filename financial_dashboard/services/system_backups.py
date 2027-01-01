@@ -1,5 +1,4 @@
 import asyncio
-import fcntl
 import hashlib
 import json
 import logging
@@ -170,7 +169,8 @@ def _sqlite_file_database(engine: Engine) -> str | None:
     try:
         if is_uri:
             if not database.lower().startswith("file:"):
-                raise ValueError("SQLite URI database must use the file scheme")
+                raise ValueError(
+                    "SQLite URI database must use the file scheme")
             _path_text, embedded_query = _file_uri_path_and_query(database)
             if set(embedded_query) & query.keys():
                 raise ValueError("duplicate split SQLite URI query parameter")
@@ -299,8 +299,46 @@ def _run_online_backup(source_path: Path, destination_path: Path) -> None:
             source.close()
 
 
+def _lock(fd: int, acquire: bool) -> None:
+    """Cross-platform non-blocking file locking."""
+
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+
+        mode = (
+            msvcrt.LK_NBLCK
+            if acquire
+            else msvcrt.LK_UNLCK
+        )
+
+        try:
+            msvcrt.locking(fd, mode, 1)
+        except PermissionError as exc:
+            if acquire:
+                raise BlockingIOError(
+                    "Backup lock busy"
+                ) from exc
+            raise
+
+    else:
+        import fcntl
+
+        mode = (
+            fcntl.LOCK_EX | fcntl.LOCK_NB
+            if acquire
+            else fcntl.LOCK_UN
+        )
+
+        fcntl.flock(fd, mode)
+
+
 def _fsync_file(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY)
+    flags = os.O_RDWR if os.name == "nt" else os.O_RDONLY
+
+    descriptor = os.open(path, flags)
+
     try:
         os.fsync(descriptor)
     finally:
@@ -308,10 +346,18 @@ def _fsync_file(path: Path) -> None:
 
 
 def _fsync_directory(path: Path) -> None:
+    # Windows does not support opening directories
+    # through os.open for fsync.
+    if os.name == "nt":
+        return
+
     flags = os.O_RDONLY
+
     if hasattr(os, "O_DIRECTORY"):
         flags |= os.O_DIRECTORY
+
     descriptor = os.open(path, flags)
+
     try:
         os.fsync(descriptor)
     finally:
@@ -400,12 +446,12 @@ def _temporary_directory_is_active(path: Path) -> bool:
         if not stat.S_ISREG(os.fstat(descriptor).st_mode):
             return True
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _lock(descriptor, True)
         except BlockingIOError:
             return True
         except OSError:
             return True
-        fcntl.flock(descriptor, fcntl.LOCK_UN)
+        _lock(descriptor, False)
         return False
     finally:
         os.close(descriptor)
@@ -504,7 +550,7 @@ def _prune_old_backups(backup_root: Path, *, current_backup_id: str) -> None:
     # backwards relative to an existing identifier.
     candidates.sort(key=lambda path: path.name, reverse=True)
     removed = False
-    for stale in candidates[_MAX_RETAINED_BACKUPS - 1 :]:
+    for stale in candidates[_MAX_RETAINED_BACKUPS - 1:]:
         try:
             _remove_backup_tree(stale)
             removed = True
@@ -553,7 +599,7 @@ def _create_backup_for_database(
             os.O_RDWR | os.O_CREAT | os.O_EXCL,
             0o600,
         )
-        fcntl.flock(active_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _lock(active_descriptor, True)
 
         descriptor = os.open(
             temporary_backup,
@@ -580,7 +626,7 @@ def _create_backup_for_database(
             quick_check="ok",
         )
         _write_manifest(temporary_manifest, manifest)
-        fcntl.flock(active_descriptor, fcntl.LOCK_UN)
+        _lock(active_descriptor, False)
         os.close(active_descriptor)
         active_descriptor = -1
         (temporary_directory / _ACTIVE_LOCK_FILE_NAME).unlink()
@@ -744,9 +790,11 @@ def _manifest_metadata(
         backup_id = backup_directory.name
         manifest = _read_manifest(backup_directory / _MANIFEST_FILE_NAME)
         if manifest.backup_id != backup_id:
-            raise ValueError("manifest identifier does not match its directory")
+            raise ValueError(
+                "manifest identifier does not match its directory")
         if manifest.created_at != _backup_id_created_at(manifest.backup_id):
-            raise ValueError("manifest timestamp does not match its identifier")
+            raise ValueError(
+                "manifest timestamp does not match its identifier")
     except OSError, ValueError, ValidationError:
         logger.warning("Ignoring a malformed system backup manifest")
         return None
@@ -786,7 +834,8 @@ def _list_backups_for_database(
         try:
             if _BACKUP_ID_PATTERN.fullmatch(path.name) is None:
                 if not path.name.startswith("."):
-                    logger.warning("Ignoring a malformed system backup directory")
+                    logger.warning(
+                        "Ignoring a malformed system backup directory")
                 continue
             _backup_id_created_at(path.name)
         except ValueError, TypeError:
@@ -856,7 +905,8 @@ async def list_system_backups(
     try:
         engine = database_engine(session)
     except Exception as exc:
-        logger.exception("Could not identify the database for backup listing: %s", exc)
+        logger.exception(
+            "Could not identify the database for backup listing: %s", exc)
         return _empty_list_response(status="unavailable", limit=limit)
 
     database = _sqlite_file_database(engine)
@@ -924,7 +974,8 @@ async def create_system_backup(
     try:
         engine = database_engine(session)
     except Exception as exc:
-        logger.exception("Could not identify the database for backup creation: %s", exc)
+        logger.exception(
+            "Could not identify the database for backup creation: %s", exc)
         return _empty_create_response("unavailable")
 
     database = _sqlite_file_database(engine)
